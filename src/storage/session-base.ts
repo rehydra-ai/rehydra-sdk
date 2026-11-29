@@ -79,6 +79,24 @@ function runExclusive<T>(
   return result;
 }
 
+/**
+ * JSON text with `<`, `>` and `/` written plainly where a serializer escaped
+ * them (`\u003c`, `\u003e`, `\/`), as Go's `encoding/json` and PHP's
+ * `json_encode` do by default. The text means the same, and a placeholder a
+ * provider re-serialized inside tool-call arguments reads as one again.
+ */
+export function plainTagCharacters(json: string): string {
+  // Every escape is consumed whole, so the `\\` before `u003c` in a
+  // literal backslash followed by "u003c" is never taken for one.
+  return json.replace(/\\(u003[cCeE]|[\s\S])/g, (escape: string, body: string) => {
+    const code = body.toLowerCase();
+    if (code === "u003c") return "<";
+    if (code === "u003e") return ">";
+    if (body === "/") return "/";
+    return escape;
+  });
+}
+
 /** The same map with each value escaped for use inside a JSON string literal. */
 export function escapeForJson(map: RawPIIMap): RawPIIMap {
   return new Map([...map].map(([key, value]) => [key, JSON.stringify(value).slice(1, -1)]));
@@ -276,14 +294,20 @@ export class AnonymizerSessionImpl implements AnonymizerSession {
     // In JSON text (raw tool-call arguments), values go into string literals
     // and need escaping, or a quote or backslash in a value breaks the JSON.
     const restoreWith = (map: RawPIIMap): ((text: string) => string) => {
-      const values = options.json === true ? escapeForJson(map) : map;
-      return (text: string): string => rehydrateText(text, values, false, tagFormat);
+      if (options.json !== true) {
+        return (text: string): string => rehydrateText(text, map, false, tagFormat);
+      }
+      const values = escapeForJson(map);
+      // A provider that re-serializes the arguments may have escaped the
+      // placeholder's own characters
+      return (text: string): string => rehydrateText(plainTagCharacters(text), values, false, tagFormat);
     };
     if (stores.length === 0) {
       return restoreWith(piiMap);
     }
     // Host checks need the real URLs, so restore ordinary PII first.
-    const restoredArguments = rehydrateText(call.arguments, piiMap, false, tagFormat);
+    const restoredArguments = rehydrateText(
+      options.json === true ? plainTagCharacters(call.arguments) : call.arguments, piiMap, false, tagFormat);
     const merged = new Map(piiMap);
     for (const store of stores) {
       for (const [key, value] of store.entriesForToolCall({ name: call.name, arguments: restoredArguments })) {

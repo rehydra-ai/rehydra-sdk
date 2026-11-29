@@ -660,6 +660,59 @@ describe("createRehydraFetch", () => {
       expect(args.to).toContain("john@example.com");
     });
 
+    it("should rehydrate tool call arguments whose placeholder a provider escaped", async () => {
+      // Go's encoding/json writes < and > as \u003c and \u003e, PHP writes
+      // / as \/: a gateway that re-serializes arguments sends these.
+      const escaped = (json: string): string =>
+        json.replace(/</g, "\\u003c").replace(/>/g, "\\u003E").replace(/\//g, "\\/");
+      mockServer = await createCustomMockServer((body, res) => {
+        const prompt = ((body.messages as any[]) ?? []).find((m: any) => m.role === "user")?.content ?? "";
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [{
+                id: "call_1",
+                type: "function",
+                function: {
+                  name: "send_email",
+                  // A literal backslash before "u003c" is text, not an escape
+                  arguments: escaped(JSON.stringify({ to: prompt, note: "keep \\u003c as it is" })),
+                },
+              }],
+            },
+          }],
+        }));
+      });
+      const { port } = mockServer;
+
+      const rehydraFetch = createRehydraFetch({
+        keyProvider: new InMemoryKeyProvider(),
+        piiStorageProvider: new InMemoryPIIStorageProvider(),
+        provider: "openai",
+        getSessionId: async () => "tool-call-escaped-test",
+      });
+
+      const response = await rehydraFetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "test",
+          messages: [{ role: "user", content: "Email john@example.com" }],
+        }),
+      });
+
+      expect(response.ok).toBe(true);
+      const data = await response.json() as any;
+      const raw = data.choices[0].message.tool_calls[0].function.arguments as string;
+      expect(raw).not.toContain("PII");
+      const args = JSON.parse(raw);
+      expect(args.to).toBe("Email john@example.com");
+      expect(args.note).toBe("keep \\u003c as it is");
+    });
+
     it("should rehydrate tool call arguments in streaming response", async () => {
       mockServer = await createCustomMockServer((body, res) => {
         const prompt = ((body.messages as any[]) ?? []).find((m: any) => m.role === "user")?.content ?? "";
