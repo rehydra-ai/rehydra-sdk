@@ -20,6 +20,7 @@ import {
   decodeBIOTags,
   convertToSpanMatches,
   cleanupSpanBoundaries,
+  growSpansToWords,
   mergeAdjacentSpans,
 } from "./bio-decoder.js";
 import {
@@ -332,6 +333,7 @@ export class NERModel {
 
     // Post-process spans
     spans = cleanupSpanBoundaries(spans, text);
+    spans = growSpansToWords(spans, text);
     spans = mergeAdjacentSpans(spans, text);
 
     // Filter by enabled types in policy

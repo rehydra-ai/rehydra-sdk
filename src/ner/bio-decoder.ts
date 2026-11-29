@@ -203,6 +203,44 @@ export function convertToSpanMatches(
   return spans;
 }
 
+/** A letter, a combining mark or a digit: what a word is made of. */
+const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
+
+/**
+ * Grows spans that start or stop inside a word to the whole word.
+ *
+ * The model labels subword tokens, so it can tag "Aug" in "Augsburg" and
+ * leave "sburg" untagged. Half a name hides nothing, and the same name gets
+ * a different placeholder each time it is cut elsewhere.
+ */
+export function growSpansToWords(
+  spans: SpanMatch[],
+  originalText: string
+): SpanMatch[] {
+  return spans.map((span) => {
+    let { start, end } = span;
+    if (start >= end) return span;
+
+    while (
+      end < originalText.length &&
+      WORD_CHAR.test(originalText[end] ?? '') &&
+      WORD_CHAR.test(originalText[end - 1] ?? '')
+    ) {
+      end++;
+    }
+    while (
+      start > 0 &&
+      WORD_CHAR.test(originalText[start - 1] ?? '') &&
+      WORD_CHAR.test(originalText[start] ?? '')
+    ) {
+      start--;
+    }
+
+    if (start === span.start && end === span.end) return span;
+    return { ...span, start, end, text: originalText.slice(start, end) };
+  });
+}
+
 /**
  * Post-processes NER spans to clean up boundaries
  */
@@ -223,8 +261,12 @@ export function cleanupSpanBoundaries(
       end--;
     }
 
-    // Trim leading/trailing punctuation for PERSON/ORG types
-    if (span.type === PIIType.PERSON || span.type === PIIType.ORG) {
+    // Trim leading/trailing punctuation for names of people, organizations and places
+    if (
+      span.type === PIIType.PERSON ||
+      span.type === PIIType.ORG ||
+      span.type === PIIType.LOCATION
+    ) {
       while (start < end && /[.,;:!?'"()]/.test(originalText[start] ?? '')) {
         start++;
       }
