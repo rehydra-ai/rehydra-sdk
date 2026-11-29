@@ -124,6 +124,43 @@ describe("createRehydraFetch", () => {
     expect(content).toContain("john@example.com");
   });
 
+  // A model that sees one address under two ids takes them for two addresses.
+  it("should give a repeated value the same placeholder across a request", async () => {
+    mockServer = await createMockLLMServer();
+    const { port, receivedBodies } = mockServer;
+
+    const rehydraFetch = createRehydraFetch({
+      keyProvider: new InMemoryKeyProvider(),
+      piiStorageProvider: new InMemoryPIIStorageProvider(),
+      provider: "openai",
+      getSessionId: async () => "same-value",
+    });
+
+    await rehydraFetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "test",
+        messages: [
+          { role: "user", content: "Row 1: john@example.com. Row 2: john@example.com. Row 3: jane@example.com." },
+          { role: "assistant", content: "Noted." },
+          { role: "user", content: "Is jane@example.com the same as john@example.com?" },
+        ],
+      }),
+    });
+
+    const sent = (receivedBodies[0] as any).messages as any[];
+    const ids = (text: string): string[] =>
+      [...text.matchAll(/<PII type="EMAIL" id="(\d+)"\/>/g)].map((m) => m[1]!);
+    const [john1, john2, jane1] = ids(sent.find((m) => m.role === "user").content);
+    const [jane2, john3] = ids(sent.at(-1).content);
+
+    expect(john2).toBe(john1);
+    expect(john3).toBe(john1);
+    expect(jane2).toBe(jane1);
+    expect(jane1).not.toBe(john1);
+  });
+
   // Responses get real values restored in tool-call arguments, so clients send
   // them back in the next request's history. They must not reach the provider.
   it("should anonymize OpenAI tool-call arguments in request history", async () => {

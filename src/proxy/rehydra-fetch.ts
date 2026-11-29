@@ -14,6 +14,7 @@ import { SSEParser, isSSEDone, serializeSSEEvent } from "./sse-parser.js";
 import { detectProvider } from "./providers/index.js";
 import type { LLMContentProvider, ToolResultMessage } from "./providers/types.js";
 import type { RehydraFetchConfig } from "./types.js";
+import type { AnonymizationPolicy } from "../types/index.js";
 import { buildPIISystemInstruction, buildCredentialInstruction } from "./system-instruction.js";
 import { buildTagPrefix } from "../utils/regex.js";
 import { accumulateToolStream, readToolResponse, toolResultStream } from "./tool-loop-stream.js";
@@ -47,6 +48,15 @@ let sessionCounter = 0;
 
 function defaultGetSessionId(): string {
   return `rehydra-proxy-${Date.now()}-${++sessionCounter}`;
+}
+
+/**
+ * The policy every text of a proxied request is anonymized with. One value,
+ * one placeholder: a model that sees the same address under two ids reads
+ * them as two addresses. Callers can still turn this off in their policy.
+ */
+function proxyPolicy(config: RehydraFetchConfig): Partial<AnonymizationPolicy> {
+  return { reuseIdsForRepeatedPII: true, ...config.policy };
 }
 
 function errorResponse(status: number, message: string): Response {
@@ -109,6 +119,7 @@ export function createRehydraFetch(
 
   const getSessionId = config.getSessionId ?? defaultGetSessionId;
   const handleStreaming = config.handleStreaming !== false;
+  const policy = proxyPolicy(config);
 
   async function ensureInitialized(): Promise<void> {
     if (!initialized) {
@@ -179,7 +190,7 @@ export function createRehydraFetch(
         const result = await session.anonymize(
           texts[i]!,
           config.locale,
-          config.policy,
+          policy,
         );
         anonymizedTexts.push(result.anonymizedText);
         for (const [type, count] of Object.entries(result.stats.countsByType)) {
@@ -487,7 +498,7 @@ async function handleToolLoop(
 
       // Anonymize the result using the same session (maintains PII ID continuity)
       originalRequest.signal.throwIfAborted();
-      const anonymizedResult = await session.anonymizeJson(result, config.locale, config.policy);
+      const anonymizedResult = await session.anonymizeJson(result, config.locale, proxyPolicy(config));
 
       toolResults.push({
         toolCallId: tc.id,
