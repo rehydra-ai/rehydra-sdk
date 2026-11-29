@@ -97,6 +97,21 @@ export function plainTagCharacters(json: string): string {
   });
 }
 
+/**
+ * Where JSON text stops in the middle of an escape (a lone `\`, or `\u`
+ * with fewer than four digits), or -1. A stream of JSON text can be cut
+ * there, and the escape is only readable with what comes next.
+ */
+export function incompleteEscapeIndex(json: string): number {
+  let at = json.indexOf("\\");
+  while (at !== -1) {
+    const length = json[at + 1] === "u" ? 6 : 2;
+    if (at + length > json.length) return at;
+    at = json.indexOf("\\", at + length);
+  }
+  return -1;
+}
+
 /** The same map with each value escaped for use inside a JSON string literal. */
 export function escapeForJson(map: RawPIIMap): RawPIIMap {
   return new Map([...map].map(([key, value]) => [key, JSON.stringify(value).slice(1, -1)]));

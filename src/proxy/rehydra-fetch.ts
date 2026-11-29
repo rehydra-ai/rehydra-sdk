@@ -9,7 +9,7 @@ import { decryptPIIMap } from "../crypto/index.js";
 import { rehydrate } from "../pipeline/tagger.js";
 import type { RawPIIMap } from "../pipeline/tagger.js";
 import { AnonymizerSessionImpl } from "../storage/session.js";
-import { escapeForJson } from "../storage/session-base.js";
+import { escapeForJson, incompleteEscapeIndex, plainTagCharacters } from "../storage/session-base.js";
 import { SSEParser, isSSEDone, serializeSSEEvent } from "./sse-parser.js";
 import { detectProvider } from "./providers/index.js";
 import type { LLMContentProvider, ToolResultMessage } from "./providers/types.js";
@@ -754,7 +754,13 @@ function rehydrateSSEResponse(
                 parsed,
               });
               const existing = toolCallBuffers.get(td.index) ?? "";
-              const fullText = existing + td.arguments;
+              // A provider may have escaped the placeholder's own characters
+              // (\u003c for <). They are read plainly, and an escape the
+              // fragment cuts in two waits for its other half.
+              const joined = plainTagCharacters(existing + td.arguments);
+              const cutEscapeIdx = incompleteEscapeIndex(joined);
+              const fullText = cutEscapeIdx === -1 ? joined : joined.slice(0, cutEscapeIdx);
+              const cutEscape = cutEscapeIdx === -1 ? "" : joined.slice(cutEscapeIdx);
 
               const incompleteTagIdx = fullText.lastIndexOf(tagPrefix);
               const lastCloseIdx = fullText.lastIndexOf(tagFormat.close);
@@ -765,7 +771,7 @@ function rehydrateSSEResponse(
                 (lastCloseIdx === -1 || lastCloseIdx < incompleteTagIdx)
               ) {
                 textToRehydrate = fullText.slice(0, incompleteTagIdx);
-                toolCallBuffers.set(td.index, fullText.slice(incompleteTagIdx));
+                toolCallBuffers.set(td.index, fullText.slice(incompleteTagIdx) + cutEscape);
               } else {
                 const partialLen = trailingPartialTagPrefixLen(
                   fullText,
@@ -774,7 +780,7 @@ function rehydrateSSEResponse(
                 textToRehydrate = fullText.slice(0, fullText.length - partialLen);
                 toolCallBuffers.set(
                   td.index,
-                  fullText.slice(fullText.length - partialLen),
+                  fullText.slice(fullText.length - partialLen) + cutEscape,
                 );
               }
 
@@ -824,7 +830,7 @@ function rehydrateSSEResponse(
             const buffer = toolCallBuffers.get(stopIndex) ?? "";
             if (buffer.length > 0) {
               const piiMap = await getPiiMap();
-              const rehydrated = rehydrate(buffer, escapeForJson(piiMap), false, tagFormat);
+              const rehydrated = rehydrate(plainTagCharacters(buffer), escapeForJson(piiMap), false, tagFormat);
               if (rehydrated.length > 0) {
                 const last = toolCallLastEvent.get(stopIndex);
                 if (last !== undefined) {
@@ -881,7 +887,7 @@ function rehydrateSSEResponse(
         for (const [index, buffer] of toolCallBuffers) {
           if (buffer.length > 0) {
             const piiMap = await getPiiMap();
-            const rehydrated = rehydrate(buffer, escapeForJson(piiMap), false, tagFormat);
+            const rehydrated = rehydrate(plainTagCharacters(buffer), escapeForJson(piiMap), false, tagFormat);
             if (rehydrated.length > 0) {
               const last = toolCallLastEvent.get(index);
               if (last !== undefined) {

@@ -848,6 +848,57 @@ describe("createRehydraFetch", () => {
       expect(fullStream).toContain("john@example.com");
     });
 
+    it("should rehydrate streamed tool call arguments whose placeholder a provider escaped", async () => {
+      mockServer = await createCustomMockServer((body, res) => {
+        const prompt = ((body.messages as any[]) ?? []).find((m: any) => m.role === "user")?.content ?? "";
+        // As Go's encoding/json writes it, with a literal backslash kept apart
+        const argsJson = JSON.stringify({ to: prompt, note: "a \\u003c b" })
+          .replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+        res.write(`data: ${JSON.stringify({
+          choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "send_email" } }] } }],
+        })}\n\n`);
+        // Three characters at a time, so every escape is cut in two somewhere
+        for (let i = 0; i < argsJson.length; i += 3) {
+          res.write(`data: ${JSON.stringify({
+            choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: argsJson.slice(i, i + 3) } }] } }],
+          })}\n\n`);
+        }
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+      const { port } = mockServer;
+
+      const rehydraFetch = createRehydraFetch({
+        keyProvider: new InMemoryKeyProvider(),
+        piiStorageProvider: new InMemoryPIIStorageProvider(),
+        provider: "openai",
+        getSessionId: async () => "span-escaped-test",
+      });
+
+      const response = await rehydraFetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "test",
+          messages: [{ role: "user", content: "Email john@example.com" }],
+          stream: true,
+        }),
+      });
+      expect(response.ok).toBe(true);
+
+      // What the client's tool receives is the fragments put together
+      let args = "";
+      for (const line of (await response.text()).split("\n")) {
+        if (!line.startsWith("data: {")) continue;
+        const chunk = JSON.parse(line.slice(6)) as any;
+        for (const tc of chunk.choices?.[0]?.delta?.tool_calls ?? []) args += tc.function?.arguments ?? "";
+      }
+      expect(args).not.toContain("PII");
+      expect(JSON.parse(args)).toEqual({ to: "Email john@example.com", note: "a \\u003c b" });
+    });
+
     it("should handle PII tags spanning tool call argument chunks", async () => {
       mockServer = await createCustomMockServer((body, res) => {
         const prompt = ((body.messages as any[]) ?? []).find((m: any) => m.role === "user")?.content ?? "";
