@@ -71,6 +71,15 @@ export interface RehydraFetchConfig {
    */
   handleStreaming?: boolean;
 
+  /**
+   * Mask a value the session knows wherever it stands in a request, also
+   * where detection missed it. Detection depends on context: the same name
+   * can be found in one message and missed in the next, and the model then
+   * sees its own earlier words changed.
+   * @default true
+   */
+  maskKnownValues?: boolean;
+
   /** Locale hint for anonymization */
   locale?: string;
 

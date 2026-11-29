@@ -357,6 +357,54 @@ describe("createRehydraFetch", () => {
     expect(fullText).toContain("data:");
   });
 
+  // Detection depends on context: a secret is found after "PASSWORD=" and not
+  // on its own. Once the session knows it, it is masked wherever it stands,
+  // in messages before and after the one that gave it away.
+  describe("a value the session knows", () => {
+    const messages = [
+      { role: "user", content: "I typed Sommer2024!Freiburg into the form." },
+      { role: "assistant", content: "Noted." },
+      { role: "user", content: "The env file says:\nDB_PASSWORD=Sommer2024!Freiburg" },
+      { role: "assistant", content: "Ok." },
+      { role: "user", content: "So is Sommer2024!Freiburg right?" },
+    ];
+    const send = async (maskKnownValues?: boolean): Promise<string> => {
+      mockServer = await createMockLLMServer();
+      const rehydraFetch = createRehydraFetch({
+        keyProvider: new InMemoryKeyProvider(),
+        piiStorageProvider: new InMemoryPIIStorageProvider(),
+        provider: "openai",
+        getSessionId: async () => "known-values",
+        anonymizer: { secrets: { enabled: true } },
+        maskKnownValues,
+      });
+      await rehydraFetch(`http://127.0.0.1:${mockServer.port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "test", messages }),
+      });
+      // The user messages only: the injected instruction holds an example placeholder
+      const sent = (mockServer.receivedBodies[0] as any).messages as any[];
+      return JSON.stringify(sent.filter((m) => m.role === "user"));
+    };
+
+    it("is masked wherever it stands in the request", async () => {
+      const sent = await send();
+
+      expect(sent).not.toContain("Sommer2024!Freiburg");
+      // One value, one placeholder, three times
+      const ids = [...sent.matchAll(/<PII type=\\"([A-Z_]+)\\" id=\\"(\d+)\\"\/>/g)].map((m) => `${m[1]}_${m[2]}`);
+      expect(ids).toHaveLength(3);
+      expect(new Set(ids).size).toBe(1);
+    });
+
+    it("is left where detection missed it when the option is off", async () => {
+      const sent = await send(false);
+
+      expect(sent.split("Sommer2024!Freiburg")).toHaveLength(3);
+    });
+  });
+
   it("should auto-detect provider from URL", async () => {
     // Just verify no errors — auto-detection defaults to OpenAI
     mockServer = await createMockLLMServer();
