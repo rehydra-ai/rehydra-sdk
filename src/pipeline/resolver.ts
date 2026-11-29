@@ -67,8 +67,9 @@ export function resolveEntities(
   const allowlistFilteredRegex = applyAllowlist(filteredRegex, policy, originalText);
   const allowlistFilteredNER = applyAllowlist(filteredNER, policy, originalText);
 
-  // Step 3: Combine all matches
-  const allMatches = [...allowlistFilteredRegex, ...allowlistFilteredNER];
+  // Step 3: Combine all matches. A name model takes the name of a field
+  // ("IBAN") for an organization; those are not names.
+  const allMatches = [...allowlistFilteredRegex, ...dropFieldLabels(allowlistFilteredNER)];
 
   // Step 4: Remove overlaps based on strategy
   const resolved = removeOverlaps(allMatches, policy, resolverConfig);
@@ -101,6 +102,27 @@ function filterByPolicy(matches: SpanMatch[], policy: AnonymizationPolicy): Span
 
     return true;
   });
+}
+
+/**
+ * Words that name a kind of data. A name model takes several of them for an
+ * organization ("IBAN" with 0.99 confidence), and then the label in front of
+ * a value is masked along with the value: "IBAN DE89 …" reaches the model as
+ * two placeholders and it no longer knows what the second one is.
+ */
+const FIELD_LABELS = new Set([
+  'iban', 'bic', 'swift', 'bic/swift', 'sepa', 'vat', 'ust-idnr', 'ust-id', 'tin',
+  'ssn', 'nir', 'siret', 'siren', 'plz', 'zip', 'pin', 'tan', 'cvv', 'cvc',
+  'tel', 'fax', 'email', 'e-mail', 'url', 'id', 'dob',
+]);
+
+/**
+ * Drops name-model matches whose whole text is a field label.
+ */
+export function dropFieldLabels(matches: SpanMatch[]): SpanMatch[] {
+  return matches.filter(
+    (match) => !FIELD_LABELS.has(match.text.trim().replace(/[.:]+$/, '').toLowerCase())
+  );
 }
 
 /**
