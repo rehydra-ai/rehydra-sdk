@@ -14,13 +14,16 @@ const PHONE_PATTERNS = {
   // International format: +XX or 00XX followed by digits
   international: /(?<![0-9])(?:\+|00)[1-9][0-9]{6,14}(?![0-9])/g,
 
-  // International with separators
+  // International with separators. Up to six groups after the country code:
+  // French and Swiss numbers are written in pairs ("+33 1 23 45 67 89").
   internationalFormatted:
-    /(?<![0-9])(?:\+|00)[1-9][0-9]{0,2}[\s.-]?(?:\([0-9]{1,4}\)|[0-9]{1,4})[\s.-]?[0-9]{2,4}[\s.-]?[0-9]{2,4}(?:[\s.-]?[0-9]{2,4})?(?![0-9])/g,
+    /(?<![0-9])(?:\+|00)[1-9][0-9]{0,2}[\s.-]?(?:\([0-9]{1,4}\)|[0-9]{1,4})[\s.-]?[0-9]{2,4}[\s.-]?[0-9]{2,4}(?:[\s.-]?[0-9]{2,4}){0,3}(?![0-9])/g,
 
   // German formats
   // Standard: 0XX XXXXXXX or 0XXXX XXXXX
-  german: /(?<![0-9])0[1-9][0-9]{1,4}[\s/-]?[0-9]{3,8}(?![0-9])/g,
+  // Further groups are common ("0761 5550 9931", "030 1234-5678"); without
+  // them the tail of the number is left in the text.
+  german: /(?<![0-9])0[1-9][0-9]{1,4}[\s/-]?[0-9]{3,8}(?:[\s-][0-9]{2,8}){0,2}(?![0-9])/g,
   // With area code in parentheses: (0XX) XXXXXXX
   germanParens: /(?<![0-9])\(0[1-9][0-9]{1,4}\)[\s]?[0-9]{3,8}(?![0-9])/g,
 
