@@ -48,6 +48,29 @@ describe('Connection String Recognizer', () => {
       expect(matches[0]?.text).toContain('mysql://');
     });
 
+    it('should stop before the quote or bracket that closes the string', () => {
+      const uri = 'postgres://app:Sup3rGeheim-Xy77@db.internal.example:5432/app';
+      for (const text of [
+        `"database_url": "${uri}"`,
+        `url = '${uri}';`,
+        `Use \`${uri}\`.`,
+        `(see ${uri}).`,
+        `DATABASE_URL=${uri}`,
+      ]) {
+        const matches = connectionStringRecognizer.find(text);
+
+        expect(matches).toHaveLength(1);
+        expect(matches[0]!.text).toBe(uri);
+      }
+    });
+
+    it('should keep a query string', () => {
+      const uri = 'postgres://app:Sup3rGeheim-Xy77@db.example.com/app?sslmode=require&connect_timeout=10';
+      const matches = connectionStringRecognizer.find(`DSN: ${uri}`);
+
+      expect(matches[0]!.text).toBe(uri);
+    });
+
     it('should not match URIs without credentials', () => {
       const texts = [
         'postgres://host/db',
