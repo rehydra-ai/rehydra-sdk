@@ -32,6 +32,14 @@ export function buildPIISystemInstruction(
     "Do NOT try to resolve, decode, remove, or work around them.",
     "Use them as-is in commands, code, and tool calls.",
     `For example, if a user message contains ${emailTag}, pass that exact placeholder as the email argument in any tool call.`,
+    // Without the next lines a model takes the quotes inside a placeholder for
+    // a broken JSON string, re-reads the correct file it just wrote and tries
+    // to repair it, for many turns.
+    "A placeholder is a single token: the quotes and brackets inside it are part of it, not of the JSON, shell command or code around it.",
+    "Write it unchanged wherever the value belongs, also inside a quoted string, and never escape it.",
+    "What you write with placeholders is stored with the real values, correctly escaped where a tool call needs it.",
+    "Do not re-read, validate or repair a file or command only because it contains placeholders.",
+    "You cannot see the value behind a placeholder, so do not guess it; if a task needs its content (its spelling, a part of it, a calculation), say that the value is masked.",
     "The rehydration layer handles the rest.",
   ].join(" ");
 
