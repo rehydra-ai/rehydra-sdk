@@ -210,10 +210,15 @@ export async function proxyCommand(
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async (): Promise<void> => {
       try {
-        const webRequest = incomingMessageToRequest(req, host, port);
+        const webRequest = incomingMessageToRequest(req, host, port, res);
         const webResponse = await handler(webRequest);
         await writeResponse(res, webResponse);
       } catch (error) {
+        // Nobody is left to answer when the client hung up
+        if (res.destroyed || res.headersSent) {
+          res.end();
+          return;
+        }
         res.writeHead(502, { "Content-Type": "application/json" });
         res.end(JSON.stringify({
           error: "proxy_error",

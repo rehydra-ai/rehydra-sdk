@@ -63,10 +63,15 @@ export async function createRehydraProxyServer(
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async (): Promise<void> => {
       try {
-        const webRequest = incomingMessageToRequest(req, host, config.port);
+        const webRequest = incomingMessageToRequest(req, host, config.port, res);
         const webResponse = await proxy(webRequest);
         await writeResponse(res, webResponse);
       } catch (error) {
+        // Nobody is left to answer when the client hung up
+        if (res.destroyed || res.headersSent) {
+          res.end();
+          return;
+        }
         res.writeHead(502, { "Content-Type": "application/json" });
         res.end(JSON.stringify({
           error: "proxy_error",
@@ -99,12 +104,17 @@ export async function createRehydraProxyServer(
 }
 
 /**
- * Convert a Node.js IncomingMessage to a Web API Request
+ * Convert a Node.js IncomingMessage to a Web API Request.
+ *
+ * With `res`, the request's signal aborts when the client goes away before
+ * the response has ended, so whatever is done for it upstream stops too: a
+ * caller that hangs up on a long completion no longer pays for the rest.
  */
 export function incomingMessageToRequest(
   req: IncomingMessage,
   host: string,
   port: number,
+  res?: ServerResponse,
 ): Request {
   const url = `http://${host}:${port}${req.url ?? "/"}`;
   const headers = new Headers();
@@ -124,9 +134,19 @@ export function incomingMessageToRequest(
   const method = req.method ?? "GET";
   const hasBody = method !== "GET" && method !== "HEAD";
 
+  let signal: AbortSignal | undefined;
+  if (res !== undefined) {
+    const controller = new AbortController();
+    res.once("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    signal = controller.signal;
+  }
+
   return new Request(url, {
     method,
     headers,
+    signal,
     body: hasBody ? nodeStreamToReadableStream(req) : undefined,
     // @ts-expect-error - duplex is needed for streaming request bodies
     duplex: hasBody ? "half" : undefined,
@@ -172,15 +192,25 @@ export async function writeResponse(
     return;
   }
 
-  // Stream the response body
+  // Stream the response body. A client that goes away ends the read, which
+  // ends the upstream response it was fed from.
   const reader = webResponse.body.getReader();
+  const onClose = (): void => {
+    if (!res.writableEnded) void reader.cancel().catch(() => undefined);
+  };
+  res.once("close", onClose);
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       res.write(value);
     }
+  } catch (error) {
+    // Reading a response whose request was aborted fails; that is the end
+    // of it, not an error to report to a client that is gone.
+    if (!res.destroyed) throw error;
   } finally {
+    res.off("close", onClose);
     reader.releaseLock();
     res.end();
   }
