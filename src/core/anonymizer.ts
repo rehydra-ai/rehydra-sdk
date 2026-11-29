@@ -51,6 +51,7 @@ import {
 
 import { prenormalize } from "../pipeline/prenormalize.js";
 import { resolveEntities } from "../pipeline/resolver.js";
+import { maskExistingTags } from "../pipeline/existing-tags.js";
 import {
   tagEntities,
   countEntitiesByType,
@@ -114,6 +115,7 @@ function mergePolicyWithBase(
     denylistPatterns: partial.denylistPatterns ?? base.denylistPatterns,
     reuseIdsForRepeatedPII:
       partial.reuseIdsForRepeatedPII ?? base.reuseIdsForRepeatedPII,
+    maskExistingTags: partial.maskExistingTags ?? base.maskExistingTags,
     enableLeakScan: partial.enableLeakScan ?? base.enableLeakScan,
     enableSemanticMasking:
       partial.enableSemanticMasking ?? base.enableSemanticMasking,
@@ -262,6 +264,20 @@ export interface AnonymizerConfig {
   registry?: RecognizerRegistry;
 
   /**
+   * Treat a placeholder that is already written in the input as a value: it
+   * gets a placeholder of its own (type PLACEHOLDER) and comes back as the
+   * text it was. Without this, rehydration replaces it with whatever value
+   * has that type and id in the map.
+   *
+   * Leave it off when you anonymize text that carries placeholders from an
+   * earlier pass of the same session and expect them to stay as they are;
+   * for single calls, `AnonymizationPolicy.maskExistingTags` overrides it.
+   * Placeholders of configured credentials are always left alone.
+   * @default false
+   */
+  maskExistingTags?: boolean;
+
+  /**
    * Anonymization mode:
    * - 'pseudonymize': Reversible anonymization with encrypted PII map (default)
    * - 'anonymize': Irreversible anonymization without PII map
@@ -366,6 +382,7 @@ export class Anonymizer {
   private sessionFactory: SessionFactory | null;
   private onValidationWarning: ((warnings: Array<{ code: string; message: string }>) => void) | null;
   private tagFormat: TagFormat;
+  private maskExistingTags: boolean;
   private literalRecognizer: Recognizer | null = null;
   private secretValuesKey: string | null = null;
   private credentials: CredentialStore | null;
@@ -382,6 +399,7 @@ export class Anonymizer {
     this.sessionFactory = sessionFactory ?? null;
     this.onValidationWarning = config.onValidationWarning ?? null;
     this.tagFormat = config.tagFormat ?? DEFAULT_TAG_FORMAT;
+    this.maskExistingTags = config.maskExistingTags ?? false;
 
     // Validate tag format fields
     if (!this.tagFormat.open || !this.tagFormat.close) {
@@ -688,6 +706,23 @@ export class Anonymizer {
           )
         : enrichedMatches;
 
+    // Step 4.8: Placeholders already written in the input become values.
+    // Those of configured credentials stay: they are never rehydrated in what
+    // a client keeps, so a conversation carries them from turn to turn.
+    const credentials = this.credentials;
+    const matchesToTag =
+      (effectivePolicy.maskExistingTags ?? this.maskExistingTags)
+        ? maskExistingTags(
+            scopeFilteredMatches,
+            normalizedText,
+            this.tagFormat,
+            credentials === null
+              ? undefined
+              : (tag): boolean =>
+                  CREDENTIAL_PII_TYPES.includes(tag.type) && credentials.has(String(tag.id))
+          )
+        : scopeFilteredMatches;
+
     // Step 5: Tag entities and build PII map
     // Credential entries give their matches the credential's name as ID.
     const lookupMap =
@@ -696,7 +731,7 @@ export class Anonymizer {
         : existingPiiMap;
     const { anonymizedText, entities, piiMap } = tagEntities(
       normalizedText,
-      scopeFilteredMatches,
+      matchesToTag,
       effectivePolicy,
       lookupMap,
       this.tagFormat

@@ -294,6 +294,36 @@ describe("createRehydraFetch", () => {
     expect(first!.system).toHaveLength(2);
   });
 
+  // The author of a message, a file or a web page can write a placeholder.
+  // It must come back as that text, not as the value that has its id.
+  it("should give a placeholder written in the request back as it was", async () => {
+    mockServer = await createMockLLMServer();
+    const { port, receivedBodies } = mockServer;
+
+    const rehydraFetch = createRehydraFetch({
+      keyProvider: new InMemoryKeyProvider(),
+      piiStorageProvider: new InMemoryPIIStorageProvider(),
+      provider: "openai",
+      getSessionId: async () => "literal-placeholder",
+    });
+    const prompt = 'Mine is john@example.com. The syntax is <PII type="EMAIL" id="1"/>, right?';
+
+    const response = await rehydraFetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "test", messages: [{ role: "user", content: prompt }] }),
+    });
+
+    const sent = ((receivedBodies[0] as any).messages as any[]).find((m: any) => m.role === "user").content as string;
+    expect(sent).not.toContain("john@example.com");
+    expect(sent).toContain('type="PLACEHOLDER"');
+    // Only the address carries EMAIL id 1 now
+    expect(sent.split('<PII type="EMAIL" id="1"/>')).toHaveLength(2);
+
+    const data = await response.json() as any;
+    expect(data.choices[0].message.content).toContain(prompt);
+  });
+
   it("should pass through non-POST requests unchanged", async () => {
     mockServer = await createMockLLMServer();
     const { port } = mockServer;

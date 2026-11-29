@@ -224,6 +224,48 @@ describe("Tool execution loop (onToolCall)", () => {
     expect(toolMsg.tool_call_id).toBe("call_1");
   });
 
+  // The model's own tool-call arguments go back into the history with the
+  // placeholders it wrote. They are ours and must keep meaning the same value.
+  it("should keep the model's placeholders in its own tool calls across rounds", async () => {
+    mockServer = await createMockServer((body, callIndex) => {
+      if (callIndex === 0) {
+        const userContent = (findMessage(body.messages, "user")?.content as string) ?? "";
+        const emailTag = userContent.match(/<PII[^/]*\/>/)?.[0] ?? "missing";
+        return toolCallResponse([{ id: "call_1", name: "lookup_user", arguments: JSON.stringify({ email: emailTag }) }]);
+      }
+      if (callIndex === 1) {
+        // Copy the placeholder from the earlier call as the history shows it
+        const earlier = findMessage(body.messages, "assistant")!.tool_calls![0]!.function.arguments;
+        const to = (JSON.parse(earlier) as { email: string }).email;
+        return toolCallResponse([{ id: "call_2", name: "send_mail", arguments: JSON.stringify({ to }) }]);
+      }
+      return textResponse("Sent.");
+    });
+    const { port, receivedBodies } = mockServer;
+    const calls: Array<Record<string, unknown>> = [];
+
+    const rehydraFetch = createRehydraFetch({
+      keyProvider: new InMemoryKeyProvider(),
+      piiStorageProvider: new InMemoryPIIStorageProvider(),
+      provider: "openai",
+      getSessionId: async () => "tool-own-placeholders",
+      onToolCall: async (_name, args) => {
+        calls.push(args);
+        return { ok: true };
+      },
+      maxToolRounds: 5,
+    });
+
+    await rehydraFetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "gpt-4", messages: [{ role: "user", content: "Mail john@example.com" }] }),
+    });
+
+    expect(calls).toEqual([{ email: "john@example.com" }, { to: "john@example.com" }]);
+    expect(JSON.stringify(receivedBodies[1])).not.toContain("PLACEHOLDER");
+  });
+
   it("should handle multi-round tool calls", async () => {
     let callCount = 0;
     mockServer = await createMockServer((body, callIndex) => {

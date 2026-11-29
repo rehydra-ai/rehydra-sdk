@@ -47,6 +47,10 @@ export enum PIIType {
   // Configured credentials (AnonymizerConfig.credentials)
   USERNAME = 'USERNAME',
   PASSWORD = 'PASSWORD',
+
+  // A placeholder that was already written in the input
+  // (AnonymizerConfig.maskExistingTags); its value is that text.
+  PLACEHOLDER = 'PLACEHOLDER',
 }
 
 /**
@@ -148,6 +152,8 @@ export const DEFAULT_TYPE_PRIORITY: readonly PIIType[] = [
   // Configured credentials outrank everything that could match the same value
   PIIType.USERNAME,
   PIIType.PASSWORD,
+  // Never detected by a recognizer; listed so every type has a priority
+  PIIType.PLACEHOLDER,
 ];
 
 /**
