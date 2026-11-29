@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveEntities } from "../../src/pipeline/resolver.js";
+import { resolveEntities, dropFieldLabels } from "../../src/pipeline/resolver.js";
 import {
   PIIType,
   SpanMatch,
@@ -9,6 +9,33 @@ import {
 
 describe("Entity Resolver", () => {
   const defaultPolicy = createDefaultPolicy();
+
+  describe("field labels", () => {
+    const ner = (text: string, start = 0, type: PIIType = PIIType.ORG): SpanMatch => ({
+      type, start, end: start + text.length, confidence: 0.99, source: DetectionSource.NER, text,
+    });
+
+    it("should drop a match that is only the name of a kind of data", () => {
+      expect(dropFieldLabels([ner("IBAN"), ner("BIC"), ner("Tel."), ner("E-Mail:")])).toHaveLength(0);
+    });
+
+    it("should keep names that contain or resemble a label", () => {
+      const matches = [ner("IBAN Bank AG"), ner("Swift Transport GmbH"), ner("Telefónica"), ner("Ida", 0, PIIType.PERSON)];
+
+      expect(dropFieldLabels(matches)).toEqual(matches);
+    });
+
+    it("should not mask the label in front of a value", () => {
+      const text = "IBAN DE89 3704 0044 0532 0130 00";
+      const regexMatches: SpanMatch[] = [
+        { type: PIIType.IBAN, start: 5, end: 32, confidence: 0.99, source: DetectionSource.REGEX, text: text.slice(5) },
+      ];
+
+      const resolved = resolveEntities(regexMatches, [ner("IBAN")], defaultPolicy, text);
+
+      expect(resolved.map((match) => match.type)).toEqual([PIIType.IBAN]);
+    });
+  });
 
   describe("resolveEntities", () => {
     it("should return all entities when no overlaps", () => {
