@@ -19,6 +19,24 @@ describe('Phone Recognizer', () => {
       expect(matches.length).toBeGreaterThanOrEqual(1);
     });
 
+    it('should take a German number written in several groups whole', () => {
+      for (const phone of ['0761 5550 9931', '030 1234-5678', '0171 234 56 78']) {
+        const matches = phoneRecognizer.find(`Tel. ${phone}, danke`);
+
+        expect(matches).toHaveLength(1);
+        expect(matches[0]!.text).toBe(phone);
+      }
+    });
+
+    it('should take an international number written in pairs whole', () => {
+      for (const phone of ['+33 1 23 45 67 89', '+41 44 123 45 67', '+49 171 234 56 78']) {
+        const matches = phoneRecognizer.find(`Tel. ${phone} oder per Mail`);
+
+        expect(matches).toHaveLength(1);
+        expect(matches[0]!.text).toBe(phone);
+      }
+    });
+
     it('should detect US format phone numbers', () => {
       const text = 'Call (555) 123-4567';
       const matches = phoneRecognizer.find(text);
