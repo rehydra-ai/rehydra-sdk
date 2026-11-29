@@ -136,6 +136,8 @@ export function createRehydraProxy(
     return rehydraFetch(upstreamUrl, {
       method: request.method,
       headers,
+      // The upstream call ends with the client's request
+      signal: request.signal,
       body: request.body,
       // @ts-expect-error - duplex is needed for streaming request bodies
       duplex: "half",
