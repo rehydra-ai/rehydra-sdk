@@ -50,6 +50,7 @@ import {
 } from "../ner/model-manager.js";
 
 import { prenormalize } from "../pipeline/prenormalize.js";
+import { CachingNERModel, DEFAULT_PREDICTION_CACHE_SIZE } from "../ner/prediction-cache.js";
 import { resolveEntities } from "../pipeline/resolver.js";
 import {
   tagEntities,
@@ -210,6 +211,17 @@ export interface NERConfig {
    * Only used when backend is 'inference-server'
    */
   inferenceServerTimeout?: number;
+
+  /**
+   * How many texts the name model's result is remembered for, so that a text
+   * seen before is not scanned again: a chat client resends its whole history
+   * with every request. Only a hash of the text, offsets and types are kept,
+   * never the text. Keep it larger than the number of texts one request
+   * brings (every message and every string in a tool call is one), or it
+   * never hits. 0 turns the cache off.
+   * @default 20000
+   */
+  cacheSize?: number;
 
   /**
    * Enable case-insensitive fallback for detecting lowercase names.
@@ -599,6 +611,17 @@ export class Anonymizer {
       this.registry.register(this.credentials.recognizer());
     }
 
+    // Remember what the model found in a text (see prediction-cache.ts)
+    const cacheSize = this.nerConfig.cacheSize ?? DEFAULT_PREDICTION_CACHE_SIZE;
+    if (
+      cacheSize > 0 &&
+      !(this.nerModel instanceof NERModelStub) &&
+      // Two first requests can both get here; wrap once
+      !(this.nerModel instanceof CachingNERModel)
+    ) {
+      this.nerModel = new CachingNERModel(this.nerModel, cacheSize);
+    }
+
     this.modelVersion = this.nerModel.version;
     this.initialized = true;
   }
@@ -737,6 +760,7 @@ export class Anonymizer {
       processingTimeMs: endTime - startTime,
       leakScanPassed: validation.leakScanPassed,
       nerTruncated: nerResult.truncated,
+      nerCached: nerResult.cached,
       nerCoverageChars: nerResult.coverageChars,
     };
 

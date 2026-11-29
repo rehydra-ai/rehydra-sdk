@@ -29,3 +29,4 @@ export {
   listDownloadedModels,
   getModelInfo,
 } from "./model-manager.js";
+export * from "./prediction-cache.js";

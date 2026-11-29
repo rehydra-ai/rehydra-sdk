@@ -259,6 +259,11 @@ export interface AnonymizationStats {
    * content).
    */
   nerCoverageChars?: number;
+  /**
+   * True when the name model's result for this text came from its cache
+   * (NERConfig.cacheSize). Undefined when NER did not run.
+   */
+  nerCached?: boolean;
 }
 
 /**
