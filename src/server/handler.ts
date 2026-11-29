@@ -8,18 +8,50 @@
  * runs under Node's http module (see `rehydra serve`), Bun, Deno or a worker.
  */
 
-import { createAnonymizer, type AnonymizerConfig } from "../core/anonymizer.js";
+import type { AnonymizerConfig } from "../core/anonymizer.js";
 import { CredentialStore, type CredentialConfig, type CredentialUseEvent } from "../core/credentials.js";
 import type { KeyProvider } from "../crypto/index.js";
 import { AnonymizerSessionImpl } from "../storage/session-base.js";
 import type { PIIStorageProvider } from "../storage/types.js";
 import { DEFAULT_TAG_FORMAT, NER_PII_TYPES, PIIType, type AnonymizationPolicy } from "../types/index.js";
 import { buildPIISystemInstruction } from "../proxy/system-instruction.js";
+import { createRehydraFetch } from "../proxy/rehydra-fetch.js";
+import { DEFAULT_FORWARD_HEADERS } from "../proxy/rehydra-proxy.js";
 import { walkJson } from "../utils/json-walk.js";
 
+/** A model provider the server forwards a session's requests to. */
+export interface ProxyUpstream {
+  /** Base URL. The path after `/proxy/{name}` and the query are appended to it. */
+  url: string;
+  /**
+   * The provider's API format. "auto" tells by URL and headers and falls back
+   * to OpenAI's.
+   * @default "auto"
+   */
+  provider?: "openai" | "anthropic" | "auto";
+  /**
+   * Request headers passed on to the provider: a list of names, or "all" for
+   * every header except the hop-by-hop ones and the server's own token.
+   * Default: authorization, content-type, x-api-key, anthropic-version,
+   * anthropic-beta, openai-organization, openai-project.
+   */
+  forwardHeaders?: string[] | "all";
+}
+
 export interface RehydraServerConfig {
-  /** Bearer token every /v1 request must send. */
+  /**
+   * Token every /v1 request must send, as `Authorization: Bearer` or in
+   * `X-Rehydra-Token`. The proxy routes take it only in `X-Rehydra-Token`:
+   * there `Authorization` belongs to the provider.
+   */
   token: string;
+  /**
+   * Providers reachable under `/v1/sessions/{id}/proxy/{name}/…`, by name.
+   * A request sent there is anonymized with the session's map on the way out
+   * and rehydrated on the way back, so the model traffic of a session shares
+   * its placeholders with the anonymize and rehydrate calls.
+   */
+  upstreams?: Record<string, ProxyUpstream>;
   keyProvider: KeyProvider;
   /**
    * Where session PII maps live. Calls for one session are serialized within
@@ -40,7 +72,7 @@ export interface RehydraServerConfig {
 
 export interface ServerRequestInfo {
   method: string;
-  route: "healthz" | "instruction" | "anonymize" | "rehydrate" | "credentials" | "delete" | "unknown";
+  route: "healthz" | "instruction" | "anonymize" | "rehydrate" | "credentials" | "delete" | "proxy" | "unknown";
   status: number;
   countsByType?: Record<string, number>;
 }
@@ -59,6 +91,14 @@ class HttpError extends Error {
 }
 
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+const UPSTREAM_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+const PROXY_PATH = /^\/v1\/sessions\/([^/]+)\/proxy\/([^/]+)(\/.*)?$/;
+const TOKEN_HEADER = "x-rehydra-token";
+/** Never passed on: they describe this hop, or carry the server's own token. */
+const NOT_FORWARDED = new Set([
+  "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
+  "transfer-encoding", "upgrade", "host", "content-length", "accept-encoding", TOKEN_HEADER,
+]);
 const ALL_TYPES = new Set<string>(Object.values(PIIType));
 
 function json(status: number, body: unknown): Response {
@@ -180,6 +220,7 @@ function addCounts(target: Record<string, number>, counts: Record<string, number
  * | `POST /v1/sessions/{id}/rehydrate` | `{ text } \| { json }` with `caller: "display"` or `caller: "tool"`, `tool`, optional `target` |
  * | `PUT /v1/sessions/{id}/credentials/{name}` | Adds a credential for one session; write-only |
  * | `DELETE /v1/sessions/{id}` | Drops the session's PII map and credentials |
+ * | `* /v1/sessions/{id}/proxy/{upstream}/…` | Forwards to a configured provider: anonymized out, rehydrated back |
  */
 export function createRehydraServer(config: RehydraServerConfig): RehydraServer {
   if (config.token.length < 16) {
@@ -189,11 +230,31 @@ export function createRehydraServer(config: RehydraServerConfig): RehydraServer 
   const tagFormat = config.anonymizer?.tagFormat ?? DEFAULT_TAG_FORMAT;
   const redactTools = (config.redactTools ?? []).map(toolPattern);
   const onCredentialUse = config.anonymizer?.onCredentialUse;
-  const anonymizer = createAnonymizer({
-    ...config.anonymizer,
+  const upstreams = new Map<string, ProxyUpstream & { base: URL }>();
+  for (const [name, upstream] of Object.entries(config.upstreams ?? {})) {
+    if (!UPSTREAM_NAME.test(name)) {
+      throw new Error(`Upstream names use letters, digits, '.', '_' and '-' (at most 64): ${name}`);
+    }
+    let base: URL;
+    try {
+      base = new URL(upstream.url);
+    } catch {
+      throw new Error(`Upstream ${name} needs an absolute URL`);
+    }
+    if (base.protocol !== "http:" && base.protocol !== "https:") {
+      throw new Error(`Upstream ${name} must be an http or https URL`);
+    }
+    upstreams.set(name, { ...upstream, base });
+  }
+  // The proxy routes and the anonymize and rehydrate calls share one
+  // anonymizer, and with it one name model and one set of credentials.
+  const rehydraFetch = createRehydraFetch({
+    anonymizer: config.anonymizer,
     keyProvider: config.keyProvider,
     piiStorageProvider: config.piiStorageProvider,
+    locale: config.locale,
   });
+  const anonymizer = rehydraFetch.anonymizer;
   const sessionCredentials = new Map<string, { configs: Record<string, CredentialConfig>; store: CredentialStore }>();
   let initialized = false;
 
@@ -287,6 +348,41 @@ export function createRehydraServer(config: RehydraServerConfig): RehydraServer 
       : { json: await walkJson(input.json, (s) => Promise.resolve(restore(s))) };
   }
 
+  /** Forwards a session's request to a provider: anonymized out, rehydrated back. */
+  async function proxy(id: string, name: string, rest: string, url: URL, request: Request): Promise<Response> {
+    const upstream = upstreams.get(name);
+    if (upstream === undefined) throw new HttpError(404, `No upstream is named ${name}`);
+
+    const target = new URL(upstream.base.href.replace(/\/+$/, "") + rest + url.search);
+    // The path a caller sends can't lead away from the configured provider
+    if (target.origin !== upstream.base.origin || !target.pathname.startsWith(upstream.base.pathname.replace(/\/+$/, ""))) {
+      throw new HttpError(400, "The path leaves the upstream");
+    }
+
+    const headers = new Headers();
+    if (upstream.forwardHeaders === "all") {
+      request.headers.forEach((value, header) => {
+        if (!NOT_FORWARDED.has(header.toLowerCase())) headers.set(header, value);
+      });
+    } else {
+      for (const header of upstream.forwardHeaders ?? DEFAULT_FORWARD_HEADERS) {
+        const value = request.headers.get(header);
+        if (value !== null && !NOT_FORWARDED.has(header.toLowerCase())) headers.set(header, value);
+      }
+    }
+    // The body is read and changed on the way back, so it must come uncompressed
+    headers.set("accept-encoding", "identity");
+
+    const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null;
+    return rehydraFetch(target, {
+      method: request.method,
+      headers,
+      signal: request.signal,
+      ...(hasBody ? { body: request.body, duplex: "half" } : {}),
+      rehydra: { sessionId: id, provider: upstream.provider ?? "auto" },
+    } as Parameters<typeof rehydraFetch>[1]);
+  }
+
   async function route(request: Request): Promise<{ response: Response; info: Omit<ServerRequestInfo, "status" | "method"> }> {
     const url = new URL(request.url);
     const parts = url.pathname.split("/").filter((part) => part !== "");
@@ -302,14 +398,26 @@ export function createRehydraServer(config: RehydraServerConfig): RehydraServer 
     if (parts[0] !== "v1" || parts[1] !== "sessions" || parts.length < 3) {
       throw new HttpError(404, "Not found");
     }
+    // On a proxy route Authorization is the provider's, so the server's token
+    // comes in its own header there; elsewhere either works.
+    const proxied = PROXY_PATH.exec(url.pathname);
     const authorization = request.headers.get("authorization") ?? "";
-    const given = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-    if (!(await tokenMatches(given, config.token))) throw new HttpError(401, "Missing or wrong bearer token");
+    const given =
+      request.headers.get(TOKEN_HEADER) ??
+      (proxied === null && authorization.startsWith("Bearer ") ? authorization.slice(7) : "");
+    if (!(await tokenMatches(given, config.token))) {
+      throw new HttpError(401, proxied === null ? "Missing or wrong bearer token" : "Missing or wrong X-Rehydra-Token");
+    }
     if (!initialized) await server.initialize();
 
     const id = decodeURIComponent(parts[2]!);
     if (!SESSION_ID.test(id)) throw new HttpError(400, "Session IDs use letters, digits, '.', '_', ':' and '-' (at most 128)");
     const action = parts[3];
+
+    if (proxied !== null) {
+      const response = await proxy(id, decodeURIComponent(proxied[2]!), proxied[3] ?? "", url, request);
+      return { response, info: { route: "proxy" } };
+    }
 
     if (parts.length === 3) {
       if (request.method !== "DELETE") throw new HttpError(405, "Use DELETE");

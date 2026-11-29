@@ -11,7 +11,7 @@ import {
   type PIIStorageProvider,
 } from "../../index.js";
 import { incomingMessageToRequest, writeResponse } from "../../proxy/index.js";
-import { createRehydraServer, type ServerRequestInfo } from "../../server/index.js";
+import { createRehydraServer, type ProxyUpstream, type ServerRequestInfo } from "../../server/index.js";
 import type { CredentialUseEvent } from "../../core/credentials.js";
 import type { ParsedOptions } from "../main.js";
 import { CLIError } from "../utils/errors.js";
@@ -25,6 +25,44 @@ function validateNerMode(mode: string): NERConfig["mode"] {
     throw new CLIError(`Invalid NER mode: ${mode}\nValid modes: ${valid.join(", ")}`);
   }
   return mode as NERConfig["mode"];
+}
+
+/** Parses `--upstream name=[format@]url,…` and `--forward-headers`. */
+export function parseUpstreams(
+  upstream: string | undefined,
+  forwardHeaders: string | undefined,
+): Record<string, ProxyUpstream> | undefined {
+  if (upstream === undefined) {
+    if (forwardHeaders !== undefined) throw new CLIError("--forward-headers needs --upstream");
+    return undefined;
+  }
+  const names = forwardHeaders?.split(",").map((name) => name.trim().toLowerCase()).filter((name) => name !== "");
+  const forward: ProxyUpstream["forwardHeaders"] | undefined =
+    names === undefined ? undefined : names.length === 1 && names[0] === "all" ? "all" : names;
+
+  const upstreams: Record<string, ProxyUpstream> = {};
+  for (const entry of upstream.split(",").map((part) => part.trim()).filter((part) => part !== "")) {
+    const equals = entry.indexOf("=");
+    if (equals < 1) {
+      throw new CLIError(`Invalid upstream: ${entry}\nUse name=url or name=format@url, for example claude=anthropic@https://api.anthropic.com`);
+    }
+    const name = entry.slice(0, equals);
+    let url = entry.slice(equals + 1);
+    let provider: ProxyUpstream["provider"];
+    const format = /^(openai|anthropic)@/.exec(url);
+    if (format !== null) {
+      provider = format[1] as "openai" | "anthropic";
+      url = url.slice(format[0].length);
+    }
+    if (!/^https?:\/\//.test(url)) throw new CLIError(`Upstream ${name} needs an absolute http(s) URL`);
+    if (name in upstreams) throw new CLIError(`Upstream ${name} is given twice`);
+    upstreams[name] = {
+      url,
+      ...(provider !== undefined ? { provider } : {}),
+      ...(forward !== undefined ? { forwardHeaders: forward } : {}),
+    };
+  }
+  return upstreams;
 }
 
 function formatRequestLog(info: ServerRequestInfo): string {
@@ -73,6 +111,7 @@ export async function serveCommand(options: ParsedOptions): Promise<number> {
   const token = givenToken ?? randomBytes(24).toString("base64url");
   const credentials = options.credentials !== undefined ? await loadCredentialsFile(options.credentials) : undefined;
   const redactTools = options["redact-tools"]?.split(",").map((tool) => tool.trim()).filter((tool) => tool !== "");
+  const upstreams = parseUpstreams(options.upstream, options["forward-headers"]);
   const log = (line: string): void => {
     if (!options.quiet) process.stderr.write(line);
   };
@@ -85,6 +124,7 @@ export async function serveCommand(options: ParsedOptions): Promise<number> {
       piiStorageProvider: storage,
       locale: options.locale,
       redactTools,
+      ...(upstreams !== undefined ? { upstreams } : {}),
       anonymizer: {
         ner: { mode: validateNerMode(options.ner) },
         ...(options.secrets ? { secrets: { enabled: true } } : {}),
@@ -138,6 +178,9 @@ export async function serveCommand(options: ParsedOptions): Promise<number> {
       `  NER         ${options.ner === "disabled" ? dim("disabled") : green(options.ner)}`,
       `  Storage     ${options.db !== undefined ? green(options.db) : dim("in memory")}`,
       ...(credentials !== undefined ? [`  Credentials ${green(Object.keys(credentials).join(", "))}`] : []),
+      ...Object.entries(upstreams ?? {}).map(
+        ([name, target]) => `  Upstream    ${green(name)} ${dim(`→ ${target.url}`)}`,
+      ),
       givenToken === undefined
         ? `  Token       ${yellow(token)} ${dim("(generated; pass --token or REHYDRA_SERVE_TOKEN to fix it)")}`
         : `  Token       ${green("configured")}`,

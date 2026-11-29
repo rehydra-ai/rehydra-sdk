@@ -7,5 +7,6 @@ export {
   createRehydraServer,
   type RehydraServer,
   type RehydraServerConfig,
+  type ProxyUpstream,
   type ServerRequestInfo,
 } from "./handler.js";

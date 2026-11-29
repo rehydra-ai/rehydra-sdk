@@ -7,7 +7,8 @@
 import { createRehydraFetch } from "./rehydra-fetch.js";
 import type { RehydraProxyConfig } from "./types.js";
 
-const DEFAULT_FORWARD_HEADERS = [
+/** Request headers a proxy passes on to the provider unless told otherwise. */
+export const DEFAULT_FORWARD_HEADERS = [
   "authorization",
   "content-type",
   "x-api-key",
