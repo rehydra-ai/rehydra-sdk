@@ -181,7 +181,7 @@ export function createPIIMapKey(type: PIIType, id: TagId): string {
  * @param key - Key in format "TYPE_ID" (e.g., "PERSON_1")
  * @returns Parsed type and id, or null if invalid
  */
-function parsePIIMapKey(key: string): { type: PIIType; id: TagId } | null {
+export function parsePIIMapKey(key: string): { type: PIIType; id: TagId } | null {
   const match = key.match(new RegExp(`^([A-Z_]+)_(${ID_CHARS})$`));
   if (!match || match[1] === undefined || match[2] === undefined) {
     return null;

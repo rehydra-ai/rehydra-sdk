@@ -7,6 +7,7 @@
 import { createAnonymizer } from "../core/anonymizer.js";
 import { decryptPIIMap } from "../crypto/index.js";
 import { rehydrate } from "../pipeline/tagger.js";
+import { maskKnownValues } from "../pipeline/known-values.js";
 import type { RawPIIMap } from "../pipeline/tagger.js";
 import { AnonymizerSessionImpl } from "../storage/session.js";
 import { escapeForJson } from "../storage/session-base.js";
@@ -184,6 +185,25 @@ export function createRehydraFetch(
         anonymizedTexts.push(result.anonymizedText);
         for (const [type, count] of Object.entries(result.stats.countsByType)) {
           if (count > 0) {
+            countsByType[type] = (countsByType[type] ?? 0) + count;
+            totalEntities += count;
+          }
+        }
+      }
+
+      // Every text is anonymized now, so the session knows every value any of
+      // them brought. Mask those wherever else they stand: detection finds a
+      // name in one message and misses it in another.
+      if (config.maskKnownValues !== false) {
+        const stored = await config.piiStorageProvider.load(sessionId);
+        if (stored !== null) {
+          const known = maskKnownValues(
+            anonymizedTexts,
+            await decryptPIIMap(stored.piiMap, await config.keyProvider.getKey()),
+            tagFormat,
+          );
+          anonymizedTexts.splice(0, anonymizedTexts.length, ...known.texts);
+          for (const [type, count] of Object.entries(known.countsByType)) {
             countsByType[type] = (countsByType[type] ?? 0) + count;
             totalEntities += count;
           }
