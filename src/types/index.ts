@@ -204,6 +204,11 @@ export interface AnonymizationPolicy {
   denylistPatterns: RegExp[];
   /** Whether to reuse IDs for identical repeated PII strings */
   reuseIdsForRepeatedPII: boolean;
+  /**
+   * Whether a placeholder already written in the text is treated as a value
+   * (see AnonymizerConfig.maskExistingTags). Unset: the anonymizer's setting.
+   */
+  maskExistingTags?: boolean;
   /** Whether to run leak scan on anonymized output */
   enableLeakScan: boolean;
   /** Enable semantic attribute enrichment for MT-friendly tags (gender, location scope) */
@@ -303,6 +308,8 @@ export function createDefaultPolicy(): AnonymizationPolicy {
   for (const secretType of [...SECRET_PII_TYPES, ...CREDENTIAL_PII_TYPES]) {
     allTypes.delete(secretType);
   }
+  // Not a kind of value a recognizer finds (AnonymizerConfig.maskExistingTags)
+  allTypes.delete(PIIType.PLACEHOLDER);
 
   const defaultThresholds = new Map<PIIType, number>();
   for (const type of allTypes) {
@@ -382,6 +389,7 @@ export function mergePolicy(
       partial.denylistPatterns ?? defaultPolicy.denylistPatterns,
     reuseIdsForRepeatedPII:
       partial.reuseIdsForRepeatedPII ?? defaultPolicy.reuseIdsForRepeatedPII,
+    maskExistingTags: partial.maskExistingTags ?? defaultPolicy.maskExistingTags,
     enableLeakScan: partial.enableLeakScan ?? defaultPolicy.enableLeakScan,
     enableSemanticMasking:
       partial.enableSemanticMasking ?? defaultPolicy.enableSemanticMasking,

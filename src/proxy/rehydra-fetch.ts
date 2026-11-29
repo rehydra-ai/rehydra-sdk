@@ -100,6 +100,9 @@ export function createRehydraFetch(
     throw new Error("maxToolResponseBytes must be a positive safe integer");
   }
   const anonymizer = createAnonymizer({
+    // A request can carry a placeholder its author wrote, in a message, a
+    // file or a web page. It must not come back as a value from the map.
+    maskExistingTags: true,
     ...config.anonymizer,
     keyProvider: config.keyProvider,
     piiStorageProvider: config.piiStorageProvider,
@@ -516,7 +519,9 @@ async function handleToolLoop(
           } catch {
             parsed = arg;
           }
-          const anonymized = await session.anonymizeJson(parsed);
+          // These are the model's own arguments: the placeholders in them
+          // are ours and must stay what they are.
+          const anonymized = await session.anonymizeJson(parsed, undefined, { maskExistingTags: false });
           anonymizedArgs.push(
             typeof anonymized === "string"
               ? anonymized

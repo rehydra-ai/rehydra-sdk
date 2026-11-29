@@ -65,6 +65,35 @@ afterEach(async () => {
 });
 
 describe("credentials in the proxy", () => {
+  // A client keeps credential placeholders as they are: they are never
+  // restored in text. The next request brings them back and they must still
+  // be the credential's placeholder, not a value to mask.
+  it("should leave a credential placeholder in the history as it is", async () => {
+    const upstream = await startUpstream(() => ({
+      contentType: "application/json",
+      payload: JSON.stringify({ type: "message", role: "assistant", content: [{ type: "text", text: "ok" }] }),
+    }));
+
+    await proxy("anthropic")(`${upstream.url}/v1/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "test",
+        messages: [
+          { role: "user", content: "Log in to GitHub" },
+          { role: "assistant", content: [{ type: "text", text: `Logging in with ${TAG}` }] },
+          { role: "user", content: `Use ${TAG} again, and note that an example looks like <PII type="EMAIL" id="7"/>` },
+        ],
+      }),
+    });
+
+    const sent = JSON.stringify(upstream.received[0]!.messages);
+    expect(sent.split(JSON_TAG)).toHaveLength(3);
+    // The example is not a credential: it is masked
+    expect(sent).not.toContain('type=\\"EMAIL\\" id=\\"7\\"');
+    expect(sent).toContain("PLACEHOLDER");
+  });
+
   it("should tell the model about credentials and never send the value upstream", async () => {
     const upstream = await startUpstream(() => ({
       contentType: "application/json",
