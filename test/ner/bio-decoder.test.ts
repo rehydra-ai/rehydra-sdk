@@ -405,14 +405,18 @@ describe('BIO Decoder', () => {
       expect(cleaned[0]!.text).toBe('(a@b.com)');
     });
 
-    it('should return original if span becomes empty', () => {
+    it('should drop a span that is only whitespace or punctuation', () => {
+      const text = 'Er sagte "Anna Schmidt" und ging.';
       const spans: SpanMatch[] = [
-        { type: PIIType.PERSON, start: 0, end: 2, confidence: 0.9, source: DetectionSource.NER, text: '  ' },
+        { type: PIIType.PERSON, start: 9, end: 10, confidence: 0.6, source: DetectionSource.NER, text: '"' },
+        { type: PIIType.PERSON, start: 10, end: 22, confidence: 0.9, source: DetectionSource.NER, text: 'Anna Schmidt' },
       ];
 
-      const cleaned = cleanupSpanBoundaries(spans, '  ');
+      const cleaned = mergeAdjacentSpans(cleanupSpanBoundaries(spans, text), text);
 
-      expect(cleaned[0]!.text).toBe('  '); // Original preserved
+      // The quote is not merged into the name
+      expect(cleaned).toHaveLength(1);
+      expect(cleaned[0]!.text).toBe('Anna Schmidt');
     });
   });
 

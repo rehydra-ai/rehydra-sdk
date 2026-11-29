@@ -210,7 +210,7 @@ export function cleanupSpanBoundaries(
   spans: SpanMatch[],
   originalText: string
 ): SpanMatch[] {
-  return spans.map((span) => {
+  return spans.flatMap((span) => {
     let { start, end } = span;
 
     // Trim leading whitespace
@@ -233,17 +233,20 @@ export function cleanupSpanBoundaries(
       }
     }
 
-    // If span became empty, return original
+    // Nothing but whitespace or punctuation: not a name. Kept, it would be
+    // merged into the name next to it and take a quote or bracket along.
     if (start >= end) {
-      return span;
+      return [];
     }
 
-    return {
-      ...span,
-      start,
-      end,
-      text: originalText.slice(start, end),
-    };
+    return [
+      {
+        ...span,
+        start,
+        end,
+        text: originalText.slice(start, end),
+      },
+    ];
   });
 }
 
