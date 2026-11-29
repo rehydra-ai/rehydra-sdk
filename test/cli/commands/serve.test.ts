@@ -3,7 +3,7 @@ import { request } from "node:http";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { serveCommand } from "../../../src/cli/commands/serve.js";
+import { parseUpstreams, serveCommand } from "../../../src/cli/commands/serve.js";
 import type { ParsedOptions } from "../../../src/cli/main.js";
 import { CLIError } from "../../../src/cli/utils/errors.js";
 import { setNoColor } from "../../../src/cli/utils/color.js";
@@ -68,6 +68,33 @@ function overSocket(socketPath: string, path: string): Promise<number> {
 }
 
 // Each test starts a server; slow CI runners need more than the 5 s default.
+describe("parseUpstreams", () => {
+  it("should read names, formats and URLs", () => {
+    expect(parseUpstreams("claude=anthropic@https://api.anthropic.com, gateway=http://127.0.0.1:8080/v1", undefined)).toEqual({
+      claude: { url: "https://api.anthropic.com", provider: "anthropic" },
+      gateway: { url: "http://127.0.0.1:8080/v1" },
+    });
+  });
+
+  it("should apply --forward-headers to every upstream", () => {
+    expect(parseUpstreams("a=https://a.example", "all")).toEqual({ a: { url: "https://a.example", forwardHeaders: "all" } });
+    expect(parseUpstreams("a=https://a.example", "Authorization, X-App")).toEqual({
+      a: { url: "https://a.example", forwardHeaders: ["authorization", "x-app"] },
+    });
+  });
+
+  it("should give nothing when no upstream is named", () => {
+    expect(parseUpstreams(undefined, undefined)).toBeUndefined();
+  });
+
+  it("should refuse what it cannot read", () => {
+    expect(() => parseUpstreams("https://api.anthropic.com", undefined)).toThrow(CLIError);
+    expect(() => parseUpstreams("claude=api.anthropic.com", undefined)).toThrow("absolute http(s) URL");
+    expect(() => parseUpstreams("a=https://a.example,a=https://b.example", undefined)).toThrow("given twice");
+    expect(() => parseUpstreams(undefined, "all")).toThrow("--forward-headers needs --upstream");
+  });
+});
+
 describe("serveCommand", { timeout: 20000 }, () => {
   it("should serve on a port, log requests and credential use, and stop on SIGTERM", async () => {
     const port = randomPort();

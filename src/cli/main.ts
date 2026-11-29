@@ -35,6 +35,7 @@ export interface ParsedOptions {
   token?: string;
   db?: string;
   "redact-tools"?: string;
+  "forward-headers"?: string;
 }
 
 const HELP_TEXT = `
@@ -63,7 +64,9 @@ ${bold("OPTIONS")}
       --secrets            Enable secrets/credentials detection
       --env-file <file>    .env file path for literal value redaction
   -p, --port <port>        Proxy port (default: 8787)
-      --upstream <url>     Absolute HTTP(S) upstream URL (overrides provider default)
+      --upstream <url>     Absolute HTTP(S) upstream URL (overrides provider default).
+                           serve: providers to forward to, as name=[format@]url,…
+                           (format: openai or anthropic)
       --api-key <key>      LLM API key (or set LLM_API_KEY env var)
       --tag-open <str>     Tag open delimiter (default: "<")
       --tag-close <str>    Tag close delimiter (default: "/>")
@@ -73,6 +76,7 @@ ${bold("OPTIONS")}
       --token <token>      Bearer token clients must send (serve; or REHYDRA_SERVE_TOKEN)
       --db <file>          SQLite file for session PII maps; needs --key (serve)
       --redact-tools <list> Comma-separated tools whose arguments keep placeholders (serve)
+      --forward-headers <list> Request headers passed on to an upstream, or "all" (serve)
       --no-color           Disable colored output
       --verbose            Show detection details
   -q, --quiet              Suppress non-essential output
@@ -104,6 +108,9 @@ ${bold("EXAMPLES")}
 
   ${dim("# Serve anonymize/rehydrate for a sandboxed agent on a Unix socket")}
   rehydra serve --socket /run/rehydra.sock --token "$REHYDRA_SERVE_TOKEN"
+
+  ${dim("# The same, also carrying each session's model requests to the provider")}
+  rehydra serve --token "$REHYDRA_SERVE_TOKEN" --upstream claude=anthropic@https://api.anthropic.com
 
 ${bold("EXIT CODES")}
   0  Success
@@ -140,6 +147,7 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
         token: { type: "string" },
         db: { type: "string" },
         "redact-tools": { type: "string" },
+        "forward-headers": { type: "string" },
         "no-color": { type: "boolean", default: false },
         verbose: { type: "boolean", default: false },
         quiet: { type: "boolean", short: "q", default: false },
@@ -204,6 +212,7 @@ export async function run(argv: string[] = process.argv.slice(2)): Promise<numbe
     token: values["token"] as string | undefined,
     db: values["db"] as string | undefined,
     "redact-tools": values["redact-tools"] as string | undefined,
+    "forward-headers": values["forward-headers"] as string | undefined,
   };
 
   switch (command) {

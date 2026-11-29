@@ -22,6 +22,8 @@ export {
 } from "./providers/index.js";
 export type {
   RehydraFetchConfig,
+  RehydraFetch,
+  RehydraFetchInit,
   RehydraProxyConfig,
   OnToolCallFn,
   AnonymizeInfo,

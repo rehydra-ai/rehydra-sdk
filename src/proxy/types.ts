@@ -2,7 +2,7 @@
  * Proxy Middleware Types
  */
 
-import type { AnonymizerConfig } from "../core/anonymizer.js";
+import type { Anonymizer, AnonymizerConfig } from "../core/anonymizer.js";
 import type { AnonymizationPolicy } from "../types/index.js";
 import type { KeyProvider } from "../crypto/index.js";
 import type { PIIStorageProvider } from "../storage/types.js";
@@ -39,6 +39,30 @@ export interface AnonymizeInfo {
   /** Total entities detected across the whole request */
   totalEntities: number;
 }
+
+/**
+ * What one call can say about itself, beside what `fetch` takes. A caller
+ * that serves several sessions or providers through one wrapper passes them
+ * here, not in headers, which would travel on to the provider.
+ */
+export interface RehydraFetchInit extends RequestInit {
+  rehydra?: {
+    /** The session this call belongs to; overrides `getSessionId`. */
+    sessionId?: string;
+    /** The provider's API format; overrides the configured provider. */
+    provider?: "openai" | "anthropic" | "auto";
+  };
+}
+
+/**
+ * The wrapper `createRehydraFetch` returns: a `fetch`, with the anonymizer
+ * behind it for callers that also anonymize outside requests and want one
+ * set of models and credentials for both.
+ */
+export type RehydraFetch = ((
+  input: RequestInfo | URL,
+  init?: RehydraFetchInit,
+) => Promise<Response>) & { readonly anonymizer: Anonymizer };
 
 /**
  * Configuration for the Rehydra fetch wrapper
