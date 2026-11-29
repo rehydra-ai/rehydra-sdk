@@ -8,6 +8,7 @@ import {
   decodeBIOTags,
   convertToSpanMatches,
   cleanupSpanBoundaries,
+  growSpansToWords,
   mergeAdjacentSpans,
   BIOTag,
   type RawNEREntity,
@@ -358,6 +359,41 @@ describe('BIO Decoder', () => {
     });
   });
 
+  describe('growSpansToWords', () => {
+    it('should grow a span cut inside a word to the whole word', () => {
+      const text = '"city": "Augsburg", next';
+      const spans: SpanMatch[] = [
+        // The model tagged only the first subword of "Augsburg"
+        { type: PIIType.LOCATION, start: 9, end: 12, confidence: 0.9, source: DetectionSource.NER, text: 'Aug' },
+      ];
+
+      const grown = growSpansToWords(spans, text);
+
+      expect(grown[0]!.text).toBe('Augsburg');
+      expect(grown[0]!.start).toBe(9);
+      expect(grown[0]!.end).toBe(17);
+    });
+
+    it('should grow a span that starts inside a word back to its start', () => {
+      const text = 'Grüße aus Lübeck.';
+      const spans: SpanMatch[] = [
+        { type: PIIType.LOCATION, start: 13, end: 16, confidence: 0.9, source: DetectionSource.NER, text: 'eck' },
+      ];
+
+      expect(growSpansToWords(spans, text)[0]!.text).toBe('Lübeck');
+    });
+
+    it('should leave a span that already covers whole words alone', () => {
+      const text = 'Anna Schmidt, Köln';
+      const spans: SpanMatch[] = [
+        { type: PIIType.PERSON, start: 0, end: 4, confidence: 0.9, source: DetectionSource.NER, text: 'Anna' },
+        { type: PIIType.LOCATION, start: 14, end: 18, confidence: 0.9, source: DetectionSource.NER, text: 'Köln' },
+      ];
+
+      expect(growSpansToWords(spans, text)).toEqual(spans);
+    });
+  });
+
   describe('cleanupSpanBoundaries', () => {
     it('should trim leading whitespace', () => {
       const spans: SpanMatch[] = [
@@ -391,6 +427,17 @@ describe('BIO Decoder', () => {
       expect(cleaned[0]!.start).toBe(1);
       expect(cleaned[0]!.end).toBe(5);
       expect(cleaned[0]!.text).toBe('John');
+    });
+
+    it('should trim punctuation from LOCATION', () => {
+      const text = ',Rostock,';
+      const spans: SpanMatch[] = [
+        { type: PIIType.LOCATION, start: 0, end: 9, confidence: 0.9, source: DetectionSource.NER, text: ',Rostock,' },
+      ];
+
+      const cleaned = cleanupSpanBoundaries(spans, text);
+
+      expect(cleaned[0]!.text).toBe('Rostock');
     });
 
     it('should not trim punctuation from non-PERSON types', () => {
